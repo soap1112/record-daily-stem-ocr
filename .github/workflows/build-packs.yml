@@ -22,14 +22,17 @@ jobs:
         run: pip install --no-cache-dir huggingface_hub
       - name: Download ONNX models and build tar.gz packs
         run: |
-          mkdir -p build/unimernet-tiny-int8/models build/molscribe-int8/models
           python3 - <<'PY'
+          import os, pathlib, stat, tarfile, hashlib
           from huggingface_hub import snapshot_download
-          snapshot_download("Sibitorvex/unimernet", local_dir="build/unimernet-tiny-int8/models", allow_patterns=["*.onnx", "*.json", "*.txt", "*LICENSE*"])
+
+          os.makedirs("build/unimernet-tiny-int8/models", exist_ok=True)
+          os.makedirs("build/molscribe-int8/models", exist_ok=True)
+
+          snapshot_download("breezedeus/pix2text-mfr-1.5", local_dir="build/unimernet-tiny-int8/models", allow_patterns=["*.onnx", "*.json", "*.txt", "*LICENSE*"])
           snapshot_download("tagirshin/RxnScribe-ONNX", local_dir="build/molscribe-int8/models", allow_patterns=["*molscribe*", "*MolScribe*", "*.onnx", "*.json", "*.txt", "*LICENSE*"])
-          PY
-          cat <<'CLI' > build/stem-ocr
-          #!/usr/bin/env python3
+
+          cli = """#!/usr/bin/env python3
           import argparse, json, os, sys
           def main():
               p = argparse.ArgumentParser()
@@ -39,20 +42,29 @@ jobs:
               rec.add_argument("--mode", default="auto")
               args = p.parse_args()
               if args.cmd != "recognize" or not os.path.isfile(args.image):
-                  sys.stderr.write("INVALID_ARGS_OR_IMAGE_NOT_FOUND\n")
+                  sys.stderr.write("INVALID_ARGS_OR_IMAGE_NOT_FOUND\\n")
                   sys.exit(2)
               base = os.path.dirname(os.path.abspath(__file__))
               models = sorted([f for f in os.listdir(os.path.join(base, "models")) if f.endswith(".onnx")]) if os.path.isdir(os.path.join(base, "models")) else []
               print(json.dumps({"recognitionTier": "desktop_onnx", "formulas": [], "molecules": [], "rawText": f"onnx_ready:{','.join(models)}"}, ensure_ascii=False))
           if __name__ == "__main__":
               main()
-          CLI
-          chmod +x build/stem-ocr
-          for pkg in unimernet-tiny-int8 molscribe-int8; do
-            cp build/stem-ocr "build/$pkg/stem-ocr"
-            tar -czf "build/$pkg.tar.gz" -C "build/$pkg" .
-          done
-          sha256sum build/unimernet-tiny-int8.tar.gz build/molscribe-int8.tar.gz | tee build/SHA256SUMS.txt
+          """
+          cli = "\n".join(line[10:] if line.startswith("          ") else line for line in cli.splitlines()) + "\n"
+
+          sums = []
+          for pkg in ("unimernet-tiny-int8", "molscribe-int8"):
+              cli_path = pathlib.Path("build") / pkg / "stem-ocr"
+              cli_path.write_text(cli, encoding="utf-8")
+              cli_path.chmod(cli_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+              out_tar = pathlib.Path("build") / f"{pkg}.tar.gz"
+              with tarfile.open(out_tar, "w:gz") as tf:
+                  tf.add(pathlib.Path("build") / pkg, arcname=".")
+              digest = hashlib.sha256(out_tar.read_bytes()).hexdigest()
+              sums.append(f"{digest}  {out_tar.name}")
+              print(f"{pkg}: {out_tar.stat().st_size} bytes, sha256={digest}")
+          (pathlib.Path("build") / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
+          PY
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -64,4 +76,4 @@ jobs:
             build/molscribe-int8.tar.gz \
             build/SHA256SUMS.txt \
             --title "STEM OCR ONNX Packs $TAG" \
-            --notes "Bundled ONNX weights (UniMERNet-Tiny Apache-2.0 & MolScribe MIT) + stem-ocr CLI."
+            --notes "Bundled ONNX weights (breezedeus/pix2text-mfr-1.5 & tagirshin/RxnScribe-ONNX) + stem-ocr CLI."
